@@ -225,6 +225,17 @@ def get_ea_registration(job_id: str, response: Response):
     return job
 
 
+@app.get("/api/mailboxes/{mailbox_id}/ea-registration", response_model=EARegistrationJob | None,
+         tags=["Регистрация EA"], summary="Последний статус регистрации по ID почты",
+         description="Возвращает последнюю задачу для почты. Если регистрация ещё не запускалась — null.",
+         responses={404: {"description": "Почта не найдена"}})
+def latest_ea_registration(mailbox_id: int, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    if storage.get_account(mailbox_id) is None:
+        raise HTTPException(404, "Почта не найдена")
+    return registration_store.latest_job(mailbox_id)
+
+
 @app.delete("/api/ea-registrations/{job_id}", response_model=EARegistrationJob,
             tags=["Регистрация EA"], summary="Остановить регистрацию и закрыть её браузер",
             responses={404: {"description": "Задача не найдена"}})

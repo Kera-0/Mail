@@ -195,9 +195,10 @@ def run(job_id: str, timeout_seconds: int):
                         action = "country"
                         button = "#countryDobNextBtn"
                     elif visible(page, "#originId,#publicId,input[name=publicId],input[name=originId]"):
-                        fill(page, "#originId,#publicId,input[name=publicId],input[name=originId]", account["username"])
-                        fill(page, "#password,input[name=password]", account["password"])
                         action = "credentials"
+                        if action != last_action:
+                            fill(page, "#originId,#publicId,input[name=publicId],input[name=originId]", account["username"])
+                            fill(page, "#password,input[name=password]", account["password"])
                         button = "#submitBtn,#createAccountBtn,#originIdNextBtn,#registerBtn,button[type=submit]"
                     elif visible(page, "#email") and not visible(page, 'input[type=password]'):
                         fill(page, "#email", mailbox["email"])

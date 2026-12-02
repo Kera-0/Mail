@@ -68,6 +68,14 @@ def get_job(job_id: str) -> dict | None:
         return dict(row) if row else None
 
 
+def latest_job(mailbox_id: int) -> dict | None:
+    with storage.connection() as db:
+        schema(db)
+        row = db.execute("""SELECT * FROM ea_registration_jobs
+            WHERE mailbox_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1""", (mailbox_id,)).fetchone()
+        return dict(row) if row else None
+
+
 def update_job(job_id: str, state: str, detail: str, *, terms_accepted_at=None, last_letter_id=None):
     with storage.connection() as db:
         schema(db)

@@ -20,11 +20,13 @@ class RegistrationTests(test_mailboxes.MailboxTestCase):
 
     def test_job_lifecycle_and_duplicate_start(self):
         storage.import_accounts("owner@example.com:mail-secret\nother@example.com:other-secret")
+        self.assertIsNone(self.client.get("/api/mailboxes/1/ea-registration").json())
         with patch("ea_registration.launch_worker") as launch:
             response = self.client.post("/api/mailboxes/1/ea-register",
                 headers={"Authorization": "Bearer service-token"}, json={"timeout_seconds": 60})
             self.assertEqual(response.status_code, 202)
             job = response.json()
+            self.assertEqual(self.client.get("/api/mailboxes/1/ea-registration").json()["job_id"], job["job_id"])
             launch.assert_called_once_with(job["job_id"], "service-token", 60)
             self.assertNotIn("service-token", response.text)
             self.assertNotIn("mail-secret", response.text)
@@ -36,6 +38,8 @@ class RegistrationTests(test_mailboxes.MailboxTestCase):
             self.assertEqual(self.client.delete("/api/ea-registrations/" + job["job_id"]).json()["state"], "cancelled")
             jobs.update_job(job["job_id"], "completed", "Late worker event")
             self.assertEqual(jobs.get_job(job["job_id"])["state"], "cancelled")
+            next_job = jobs.create_job(1)
+            self.assertEqual(self.client.get("/api/mailboxes/1/ea-registration").json()["job_id"], next_job["job_id"])
 
     def test_failed_spawn_and_unknown_mailbox(self):
         storage.import_accounts("owner@example.com:mail-secret")
@@ -47,6 +51,7 @@ class RegistrationTests(test_mailboxes.MailboxTestCase):
             headers={"Authorization": "Bearer service-token"}).status_code, 404)
         self.assertEqual(self.client.post("/api/mailboxes/1/ea-register").status_code, 401)
         self.assertEqual(self.client.get("/api/ea-registrations/unknown").status_code, 404)
+        self.assertEqual(self.client.get("/api/mailboxes/999/ea-registration").status_code, 404)
 
     def test_completed_registration_not_started_again(self):
         storage.import_accounts("owner@example.com:mail-secret")

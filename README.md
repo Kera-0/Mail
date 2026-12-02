@@ -2,23 +2,20 @@
 
 ## Запуск
 
-```powershell
-cd Mail
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-Copy-Item .env.example .env
+```bash
+cd ~/project/Mail
+cp .env.example .env
 # откройте .env и вставьте NOTLETTERS_TOKEN
-uvicorn main:app --reload
+make run
 ```
 
 Открыть: http://127.0.0.1:8000  
 Swagger: http://127.0.0.1:8000/docs
 
-После настройки достаточно выполнить:
+`make run` сам создаёт `.venv` в папке Mail и устанавливает зависимости при первом запуске или изменении `requirements.txt`. Активация окружения не нужна: запуск использует Python из Mail, даже если активно окружение другого проекта. Требуется установленный Python 3.10+ и make; для первой установки нужен интернет.
 
-```powershell
-make run
-```
+В PowerShell вместо `cp .env.example .env` можно использовать `Copy-Item .env.example .env`. Существующий `.env` копировать заново не нужно.
+
+`make dev` запускает сервер с автоперезагрузкой. Остановка: `Ctrl+C`.
 
 Токен хранится только в `.env` и не отправляется в браузер.

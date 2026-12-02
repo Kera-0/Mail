@@ -4,14 +4,17 @@ from typing import Any
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pydantic import BaseModel, Field, SecretStr
+
+import storage
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
 BASE_URL = os.getenv("NOTLETTERS_BASE_URL", "https://api.notletters.com").rstrip("/")
-TOKEN = os.getenv("NOTLETTERS_TOKEN", "")
+bearer = HTTPBearer(auto_error=False, description="Токен из настроек NotLetters. Можно вместо этого задать NOTLETTERS_TOKEN в .env.")
 
 app = FastAPI(
     title="NotLetters Mailbox API",
@@ -20,10 +23,28 @@ app = FastAPI(
 )
 
 
+class Filters(BaseModel):
+    search: str | None = None
+    star: bool | None = None
+
+
+class StoredLettersRequest(BaseModel):
+    filters: Filters | None = None
+
+
+class ImportRequest(BaseModel):
+    accounts: SecretStr = Field(description="По одной записи email:password на строку (разделитель строк в JSON: \\n)")
+
+
+class Mailbox(BaseModel):
+    id: int
+    email: str
+
+
 class LettersRequest(BaseModel):
     email: str = Field(..., examples=["test@notletters.com"])
     password: str = Field(..., min_length=1, examples=["12345678"])
-    filters: dict[str, Any] | None = Field(default=None, examples=[{"search": "Пример", "star": False}])
+    filters: Filters | None = None
 
 
 class ChangePasswordRequest(BaseModel):
@@ -37,22 +58,51 @@ class BuyEmailsRequest(BaseModel):
     type_email: int = Field(..., ge=0, le=3, examples=[0])
 
 
-def headers() -> dict[str, str]:
-    if not TOKEN:
-        raise HTTPException(500, "Не задан NOTLETTERS_TOKEN в файле .env")
-    return {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+def token(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
+    value = credentials.credentials if credentials else os.getenv("NOTLETTERS_TOKEN", "")
+    if not value or value == "вставьте_сюда_ваш_токен":
+        raise HTTPException(401, "Нужен API-токен NotLetters: нажмите Authorize в Swagger или задайте NOTLETTERS_TOKEN в .env и перезапустите сервер.", headers={"WWW-Authenticate": "Bearer"})
+    return value
 
 
-async def upstream(method: str, path: str, payload: dict | None = None) -> Any:
+async def upstream(method: str, path: str, payload: dict | None = None, *, api_token: str) -> Any:
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, timeout=30) as client:
-            response = await client.request(method, path, headers=headers(), json=payload)
+            response = await client.request(method, path, headers={"Authorization": f"Bearer {api_token}"}, json=payload)
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"NotLetters недоступен: {exc}") from exc
     if response.status_code >= 400:
-        detail = response.text[:1000]
-        raise HTTPException(response.status_code, detail or "Ошибка NotLetters")
-    return response.json()
+        raise HTTPException(response.status_code, f"NotLetters вернул HTTP {response.status_code}. Проверьте токен и данные почты.")
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise HTTPException(502, "NotLetters вернул некорректный JSON") from exc
+
+
+@app.get("/api/mailboxes", response_model=list[Mailbox], summary="Список сохранённых почт без паролей", tags=["Сохранённые почты"])
+def mailboxes():
+    return storage.list_accounts()
+
+
+@app.post("/api/mailboxes/import", summary="Импортировать список email:password", tags=["Сохранённые почты"])
+def import_mailboxes(request: ImportRequest):
+    try:
+        return storage.import_accounts(request.accounts.get_secret_value())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/mailboxes/{mailbox_id}/letters", summary="Получить письма сохранённой почты по ID", tags=["Сохранённые почты"], responses={401: {"description": "Не задан токен NotLetters"}, 404: {"description": "Почта не найдена"}})
+async def mailbox_letters(mailbox_id: int, request: StoredLettersRequest | None = None, api_token: str = Depends(token)):
+    account = storage.get_account(mailbox_id)
+    if account is None:
+        raise HTTPException(404, "Почта не найдена")
+    payload = {"email": account["email"], "password": account["password"]}
+    if request and request.filters:
+        payload["filters"] = request.filters.model_dump(exclude_none=True)
+    result = await upstream("POST", "/v1/letters", payload, api_token=api_token)
+    result["mailbox"] = {"id": account["id"], "email": account["email"]}
+    return result
 
 
 @app.get("/", include_in_schema=False)
@@ -61,21 +111,21 @@ async def index() -> FileResponse:
 
 
 @app.get("/api/me", summary="Получить баланс")
-async def me() -> Any:
-    return await upstream("GET", "/v1/me")
+async def me(api_token: str = Depends(token)) -> Any:
+    return await upstream("GET", "/v1/me", api_token=api_token)
 
 
 @app.post("/api/letters", summary="Получить письма")
-async def letters(request: LettersRequest) -> Any:
-    return await upstream("POST", "/v1/letters", request.model_dump(exclude_none=True))
+async def letters(request: LettersRequest, api_token: str = Depends(token)) -> Any:
+    return await upstream("POST", "/v1/letters", request.model_dump(exclude_none=True), api_token=api_token)
 
 
 @app.post("/api/change-password", summary="Изменить пароль почты")
-async def change_password(request: ChangePasswordRequest) -> Any:
-    return await upstream("POST", "/v1/change-password", request.model_dump())
+async def change_password(request: ChangePasswordRequest, api_token: str = Depends(token)) -> Any:
+    return await upstream("POST", "/v1/change-password", request.model_dump(), api_token=api_token)
 
 
 @app.post("/api/buy-emails", summary="Купить почты")
-async def buy_emails(request: BuyEmailsRequest) -> Any:
-    return await upstream("POST", "/v1/buy-emails", request.model_dump())
+async def buy_emails(request: BuyEmailsRequest, api_token: str = Depends(token)) -> Any:
+    return await upstream("POST", "/v1/buy-emails", request.model_dump(), api_token=api_token)
 

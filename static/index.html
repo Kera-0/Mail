@@ -1,7 +1,145 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Letterbox</title><style>
-:root{font-family:Inter,system-ui,sans-serif;color:#e8ecf5;background:#0b1020}*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 20% 0,#22305b 0,transparent 35%),#0b1020}.wrap{max-width:1180px;margin:auto;padding:28px 20px}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px}.brand{font-size:25px;font-weight:800;letter-spacing:-.04em}.brand span{color:#7c8cff}.badge{color:#9ba9c9;font-size:13px}.grid{display:grid;grid-template-columns:360px 1fr;gap:18px}.card{background:rgba(20,28,51,.88);border:1px solid #293655;border-radius:18px;padding:20px;box-shadow:0 12px 40px #0002}.label{font-size:12px;color:#91a0c4;margin:16px 0 7px;display:block}.input,button{width:100%;border:1px solid #344365;border-radius:10px;padding:12px;background:#111a31;color:#f5f7ff;font:inherit}.input:focus{outline:2px solid #7485ff}.row{display:flex;gap:10px}.btn{background:linear-gradient(135deg,#6575ff,#9a71ff);border:0;font-weight:700;cursor:pointer;margin-top:18px}.btn:disabled{opacity:.6;cursor:wait}.stats{display:flex;gap:10px}.stat{flex:1;background:#111a31;border-radius:12px;padding:14px}.stat b{display:block;font-size:20px;margin-top:4px}.muted{color:#91a0c4;font-size:13px}.mail-head{display:flex;justify-content:space-between;gap:15px;align-items:center;margin-bottom:18px}.mail-head h1{font-size:20px;margin:0}.letters{display:grid;gap:10px}.letter{border:1px solid #2e3b5d;border-radius:13px;padding:15px;cursor:pointer;background:#111a31}.letter:hover,.letter.active{border-color:#8190ff;background:#172143}.letter .subject{font-weight:700}.letter .from{font-size:13px;color:#aab8d8;margin-top:5px}.letter .date{font-size:12px;color:#7484a8;float:right}.detail{margin-top:18px;border-top:1px solid #2e3b5d;padding-top:18px}.detail h2{margin:0 0 5px;font-size:20px}.content{background:#0d1529;border-radius:12px;padding:18px;white-space:pre-wrap;line-height:1.55;min-height:130px;color:#dce4f7}.empty{text-align:center;padding:70px 20px;color:#8c9bbb}.error{color:#ff9eae;margin-top:12px;font-size:13px}@media(max-width:800px){.grid{grid-template-columns:1fr}.top{align-items:flex-start;gap:10px;flex-direction:column}}
-</style></head><body><main class="wrap"><div class="top"><div class="brand">Letter<span>box</span></div><div class="badge">NotLetters mailbox</div></div><div class="grid"><section class="card"><h2>Открыть почту</h2><span class="muted">Данные передаются на сервер приложения и не сохраняются.</span><label class="label">Адрес почты</label><input id="email" class="input" placeholder="test@notletters.com" type="email"><label class="label">Пароль почты</label><input id="password" class="input" placeholder="••••••••" type="password"><label class="label">Поиск по письмам <span class="muted">(необязательно)</span></label><input id="search" class="input" placeholder="Отправитель, тема или текст"><button id="load" class="btn">Загрузить письма</button><div id="error" class="error"></div></section><section class="card"><div class="stats"><div class="stat"><span class="muted">Писем</span><b id="count">—</b></div><div class="stat"><span class="muted">Баланс</span><b id="balance">—</b></div></div><div class="mail-head" style="margin-top:24px"><h1>Входящие</h1><span id="address" class="muted"></span></div><div id="letters" class="letters"><div class="empty">Введите данные почты, чтобы увидеть письма</div></div><div id="detail" class="detail" hidden></div></section></div></main><script>
-const $=id=>document.getElementById(id);let all=[];function esc(v=''){return String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}function formatDate(ts){return ts?new Date(ts*1000).toLocaleString('ru-RU'):''}function render(){const q=$('search').value.toLowerCase();const list=all.filter(x=>!q||[x.sender,x.sender_name,x.subject,x.letter?.text].join(' ').toLowerCase().includes(q));$('count').textContent=list.length;$('letters').innerHTML=list.length?list.map((x,i)=>`<article class="letter" onclick="show(${i})"><span class="date">${formatDate(x.date)}</span><div class="subject">${esc(x.subject||'(без темы)')}</div><div class="from">${esc(x.sender_name||'')} &lt;${esc(x.sender||'')}&gt;</div></article>`).join(''):'<div class="empty">Писем не найдено</div>'}function show(i){const x=all.filter(x=>{const q=$('search').value.toLowerCase();return !q||[x.sender,x.sender_name,x.subject,x.letter?.text].join(' ').toLowerCase().includes(q)})[i];$('detail').hidden=false;$('detail').innerHTML=`<h2>${esc(x.subject||'(без темы)')}</h2><div class="muted">От: ${esc(x.sender_name||'')} &lt;${esc(x.sender||'')}&gt; · ${formatDate(x.date)}</div><div class="content">${esc(x.letter?.text||'')}</div>`}async function load(){const b=$('load');$('error').textContent='';b.disabled=true;b.textContent='Загрузка…';try{const r=await fetch('/api/letters',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$('email').value,password:$('password').value,filters:$('search').value?{search:$('search').value}:undefined})});const j=await r.json();if(!r.ok)throw Error(j.detail||'Ошибка загрузки');all=j.data?.letters||[];$('address').textContent=$('email').value;render();const m=await fetch('/api/me');const mj=await m.json();$('balance').textContent=mj.data?.balance??'—'}catch(e){$('error').textContent=e.message}finally{b.disabled=false;b.textContent='Загрузить письма'}}$('load').onclick=load;$('search').oninput=()=>all.length&&render();
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Letterbox</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#e8ecf5;background:#0b1020}*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 20% 0,#22305b,transparent 50%),#0b1020}main{max-width:1280px;margin:auto;padding:28px 20px}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px}h1{font-size:27px;margin:0}h1 span,a{color:#98a5ff}h2{font-size:19px}.grid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:18px}.card{background:#141c33;border:1px solid #293655;border-radius:18px;padding:20px;min-width:0}label{font-size:13px;color:#aab8d8;display:block;margin:14px 0 7px}input,textarea,button{width:100%;border:1px solid #344365;border-radius:10px;padding:11px;background:#111a31;color:#f5f7ff;font:inherit}button{cursor:pointer}button:disabled{opacity:.5;cursor:wait}.primary{background:#6575ee;border:0;margin-top:12px;font-weight:650}.muted{color:#9eacd0;font-size:13px}.accounts{max-height:460px;overflow:auto;display:grid;gap:7px;margin:12px 0}.account{text-align:left;font-size:12px;overflow-wrap:anywhere}.account.active{background:#293562;border-color:#98a5ff}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px}.toolbar h2{margin-bottom:5px}.error{color:#ffadbb;font-size:14px;white-space:pre-wrap}.letter{margin:9px 0;text-align:left;overflow-wrap:anywhere}.letter strong{display:block;margin-bottom:6px}.content{background:#0d1529;border-radius:12px;padding:18px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}.meta{line-height:1.7;overflow-wrap:anywhere}#detail{border-top:1px solid #344365;margin-top:18px;padding-top:10px}.empty{text-align:center;padding:45px 10px;color:#9eacd0}details{margin-top:20px}summary{cursor:pointer;color:#aab8d8}textarea{min-height:120px}#recipient{overflow-wrap:anywhere}@media(max-width:800px){.grid{grid-template-columns:1fr}.accounts{max-height:230px}}
+</style>
+</head>
+<body><main>
+<header><h1>Letter<span>box</span></h1><a href="/docs" target="_blank" rel="noopener">Swagger API ↗</a></header>
+<div class="grid">
+<aside class="card">
+<h2>Мои почты <span id="total" class="muted"></span></h2>
+<input id="mailSearch" aria-label="Найти адрес" placeholder="Найти адрес…">
+<div id="accounts" class="accounts"></div>
+<details><summary>Импортировать почты</summary>
+<label for="importText">По одной записи email:password на строку</label>
+<textarea id="importText" spellcheck="false" placeholder="mail@example.com:password"></textarea>
+<button id="importButton" class="primary">Добавить в базу</button>
+<p id="importStatus" class="muted"></p></details>
+<details><summary>Токен NotLetters</summary>
+<p class="muted">Если токен уже задан в .env, это поле не нужно. Здесь токен используется только до перезагрузки страницы.</p>
+<input id="token" type="password" autocomplete="off" aria-label="API-токен NotLetters" placeholder="API-токен NotLetters">
+</details>
+</aside>
+<section class="card">
+<div class="toolbar"><div><h2>Входящие</h2><div id="recipient" class="muted">Выберите почту слева</div></div><div class="muted">Баланс: <span id="balance">—</span></div></div>
+<label for="search">Поиск по тексту, теме и отправителю</label><input id="search" placeholder="Оставьте пустым, чтобы получить все письма">
+<button id="load" class="primary" disabled>Обновить письма</button>
+<p id="error" class="error" role="alert"></p>
+<p id="letterCount" class="muted"></p><div id="letters"><div class="empty">Нажмите на адрес почты, чтобы открыть письма</div></div>
+<section id="detail" hidden></section>
+</section></div></main>
+<script>
+const $ = id => document.getElementById(id);
+let accounts = [], selected = null, letters = [], generation = 0, busy = false;
+function node(tag, value, cls) {
+  const element = document.createElement(tag);
+  if (value !== undefined) element.textContent = value;
+  if (cls) element.className = cls;
+  return element;
+}
+async function api(path, body) {
+  const headers = {};
+  if ($('token').value.trim()) headers.Authorization = 'Bearer ' + $('token').value.trim();
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, {method: body === undefined ? 'GET' : 'POST', headers,
+    body: body === undefined ? undefined : JSON.stringify(body)});
+  const result = await response.json();
+  if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Проверьте данные запроса');
+  return result;
+}
+function renderAccounts() {
+  const query = $('mailSearch').value.toLowerCase();
+  $('accounts').replaceChildren();
+  accounts.filter(account => account.email.toLowerCase().includes(query)).forEach(account => {
+    const button = node('button', account.email, 'account' + (selected?.id === account.id ? ' active' : ''));
+    button.onclick = () => {
+      selected = account;
+      $('recipient').textContent = account.email;
+      renderAccounts();
+      load();
+    };
+    $('accounts').append(button);
+  });
+  $('total').textContent = accounts.length;
+}
+async function refreshAccounts() {
+  accounts = await api('/api/mailboxes');
+  renderAccounts();
+}
+function date(value) { return value ? new Date(value * 1000).toLocaleString('ru-RU') : ''; }
+function bodyText(letter) {
+  if (letter.letter?.text) return letter.letter.text;
+  const doc = new DOMParser().parseFromString(letter.letter?.html || '', 'text/html');
+  doc.querySelectorAll('script,style').forEach(element => element.remove());
+  return doc.body.textContent || '(пустое письмо)';
+}
+function show(letter, email) {
+  $('detail').hidden = false;
+  $('detail').replaceChildren(
+    node('h2', letter.subject || '(без темы)'),
+    node('p', 'От: ' + (letter.sender_name || '') + ' <' + (letter.sender || '') + '>', 'meta muted'),
+    node('p', 'Кому: ' + email + ' · ' + date(letter.date), 'meta muted'),
+    node('div', bodyText(letter), 'content'));
+}
+function renderLetters(email) {
+  $('letters').replaceChildren();
+  $('letterCount').textContent = 'Писем: ' + letters.length;
+  if (!letters.length) $('letters').append(node('div', 'Писем не найдено', 'empty'));
+  letters.forEach(letter => {
+    const button = node('button', undefined, 'letter');
+    button.append(node('strong', letter.subject || '(без темы)'),
+      node('div', (letter.sender_name || '') + ' <' + (letter.sender || '') + '>', 'muted'),
+      node('div', date(letter.date), 'muted'));
+    button.onclick = () => show(letter, email);
+    $('letters').append(button);
+  });
+}
+async function load() {
+  if (!selected) return;
+  const request = ++generation, account = selected;
+  busy = true;
+  $('load').disabled = true;
+  $('load').textContent = 'Загрузка…';
+  $('error').textContent = '';
+  $('detail').hidden = true;
+  $('letters').replaceChildren();
+  $('letterCount').textContent = '';
+  try {
+    const body = $('search').value ? {filters: {search: $('search').value}} : {};
+    const result = await api('/api/mailboxes/' + account.id + '/letters', body);
+    if (request !== generation) return;
+    letters = result.data?.letters || [];
+    renderLetters(account.email);
+    try {
+      const me = await api('/api/me');
+      if (request === generation) $('balance').textContent = me.data?.balance ?? '—';
+    } catch { if (request === generation) $('balance').textContent = '—'; }
+  } catch (error) {
+    if (request === generation) $('error').textContent = error.message;
+  } finally {
+    if (request === generation) {
+      busy = false;
+      $('load').disabled = false;
+      $('load').textContent = 'Обновить письма';
+    }
+  }
+}
+$('importButton').onclick = async () => {
+  $('importButton').disabled = true;
+  try {
+    const result = await api('/api/mailboxes/import', {accounts: $('importText').value});
+    $('importText').value = '';
+    $('importStatus').textContent = 'Обработано: ' + result.processed + '. Всего: ' + result.total;
+    await refreshAccounts();
+  } catch (error) { $('importStatus').textContent = error.message; }
+  finally { $('importButton').disabled = false; }
+};
+$('mailSearch').oninput = renderAccounts;
+$('load').onclick = load;
+$('search').onkeydown = event => { if (event.key === 'Enter' && !busy) load(); };
+refreshAccounts().catch(error => { $('error').textContent = error.message; });
 </script></body></html>

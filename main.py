@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from dotenv import load_dotenv
@@ -10,6 +10,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, SecretStr
 
 import storage
+from steam_mail import latest_steam_letter, extract_steam_details, timestamp
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -39,6 +40,17 @@ class ImportRequest(BaseModel):
 class Mailbox(BaseModel):
     id: int
     email: str
+
+
+class SteamCodeResponse(BaseModel):
+    mailbox: Mailbox
+    letter_id: str | None = None
+    sender: str
+    subject: str
+    date: int
+    type: Literal["code", "verification_link", "not_found"]
+    code: str | None = None
+    verification_url: str | None = None
 
 
 class LettersRequest(BaseModel):
@@ -108,6 +120,35 @@ async def mailbox_letters(mailbox_id: int, request: StoredLettersRequest | None 
 @app.get("/", include_in_schema=False)
 async def index() -> FileResponse:
     return FileResponse(ROOT / "static" / "index.html")
+
+
+@app.get(
+    "/api/mailboxes/{mailbox_id}/steam-code",
+    response_model=SteamCodeResponse,
+    summary="Получить код или ссылку из последнего письма Steam",
+    description="Выбирает письмо с максимальным date от домена steampowered.com или steamcommunity.com. Если в последнем письме кода нет, возвращает code=null, не ищет старые коды и не переходит по ссылкам.",
+    tags=["Steam"],
+    responses={401: {"description": "Не задан токен NotLetters"},
+               404: {"description": "Почта или письмо Steam не найдены"}},
+)
+async def steam_code(mailbox_id: int, api_token: str = Depends(token)):
+    account = storage.get_account(mailbox_id)
+    if account is None:
+        raise HTTPException(404, "Почта не найдена")
+    result = await upstream("POST", "/v1/letters",
+                            {"email": account["email"], "password": account["password"]},
+                            api_token=api_token)
+    letter = latest_steam_letter(result.get("data", {}).get("letters", []))
+    if letter is None:
+        raise HTTPException(404, "В этой почте нет писем от Steam")
+    return {
+        "mailbox": {"id": account["id"], "email": account["email"]},
+        "letter_id": letter.get("id"),
+        "sender": letter.get("sender") or "",
+        "subject": letter.get("subject") or "",
+        "date": timestamp(letter),
+        **extract_steam_details(letter),
+    }
 
 
 @app.get("/api/me", summary="Получить баланс")

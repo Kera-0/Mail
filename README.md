@@ -43,3 +43,19 @@ SQLite создаётся автоматически в `data/mailboxes.sqlite3`
 База содержит пароли в открытом виде и хранится только локально. Папка `data/` и `.env` исключены из Git; они не появятся на другом компьютере после `git pull`. Сервер предназначен для локального запуска на `127.0.0.1`.
 
 Проверка API без обращений к NotLetters: `.venv/Scripts/python.exe -m unittest -v test_mailboxes`.
+
+## Код из последнего письма Steam
+
+`GET /api/mailboxes/{mailbox_id}/steam-code` — без тела запроса. Например:
+
+```bash
+curl http://127.0.0.1:8000/api/mailboxes/1/steam-code
+```
+
+Пароль берётся из базы, токен — из `.env` либо заголовка Authorization. В ответе — `mailbox`, `letter_id`, `sender`, `subject`, `date`, `type`, `code` и `verification_url`.
+
+Выбирается самое новое по `date` письмо от адреса в доменах Steam. Для письма с кодом ответ содержит `type: "code"` и `code`. Для подтверждения регистрации со ссылкой — `type: "verification_link"`, `code: null` и `verification_url`. Ссылки автоматически не открываются.
+
+Если последнее письмо не содержит ни кода, ни ссылки, вернётся `type: "not_found"`; старые коды не подставляются. Если почта или письмо Steam отсутствует — HTTP 404. Срок действия кода сервис не проверяет.
+
+Проверки: `.venv/Scripts/python.exe -m unittest -v test_mailboxes test_steam_mail`.

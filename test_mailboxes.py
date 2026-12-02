@@ -10,7 +10,7 @@ import main
 import storage
 
 
-class MailboxTests(unittest.TestCase):
+class MailboxTestCase(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.db = patch.object(storage, "DB_PATH", Path(self.directory.name) / "test.sqlite3")
@@ -25,6 +25,8 @@ class MailboxTests(unittest.TestCase):
         self.db.stop()
         self.directory.cleanup()
 
+
+class MailboxTests(MailboxTestCase):
     def test_import_idempotent_and_passwords_not_listed(self):
         payload = {"accounts": "one@example.com:secret:with*symbols!\ntwo@example.com:other"}
         self.assertEqual(self.client.post("/api/mailboxes/import", json=payload).json()["total"], 2)

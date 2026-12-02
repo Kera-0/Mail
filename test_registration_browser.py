@@ -13,6 +13,7 @@ from playwright.sync_api import sync_playwright
 import ea_registration_worker as worker
 import registration_store as jobs
 import storage
+import browser_sessions
 import test_mailboxes
 
 
@@ -110,6 +111,7 @@ class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
                 {"server": "http://proxy.example:8080", "username": proxy_username, "password": "proxy-secret"})
             if country_mismatch or location_failure:
                 self.assertEqual(jobs.get_job(job["job_id"])["state"], "failed")
+                self.assertTrue(browser_sessions.metadata(1)["saved"])
                 self.assertNotIn("/cp-ui/aboutme/index", submitted)
                 self.assertNotIn("/email", submitted)
                 return
@@ -120,6 +122,7 @@ class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
                 self.assertNotIn("/verify", submitted)
                 return
             self.assertEqual(jobs.get_job(job["job_id"])["state"], "completed")
+            self.assertTrue(browser_sessions.metadata(1)["saved"])
             self.assertEqual(submitted["/credentials"]["email"], ["owner@example.com"])
             account = storage.get_account_credentials(1, "ea")
             self.assertEqual(submitted["/verify"]["username"], [account["username"]])

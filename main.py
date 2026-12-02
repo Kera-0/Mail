@@ -15,6 +15,7 @@ from steam_mail import latest_steam_letter, extract_steam_details, timestamp
 from ea_mail import latest_ea_letter, extract_ea_code
 import registration_store
 import ea_registration
+import browser_sessions
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -73,6 +74,14 @@ class EAAccountCredentials(AccountCredentials):
 
 class EARegistrationRequest(BaseModel):
     timeout_seconds: int = Field(default=900, ge=60, le=1800)
+
+
+class BrowserSessionMetadata(BaseModel):
+    mailbox_id: int
+    saved: bool
+    cookies_count: int
+    origins_count: int
+    updated_at: int | None = None
 
 
 class EARegistrationJob(BaseModel):
@@ -216,6 +225,20 @@ def start_ea_registration(mailbox_id: int, response: Response,
         registration_store.update_job(job["job_id"], "failed", "Не удалось запустить помощник. Выполните make install.")
         raise HTTPException(503, "Не удалось запустить помощник. Выполните make install.")
     return registration_store.get_job(job["job_id"])
+
+
+@app.get("/api/mailboxes/{mailbox_id}/ea-session", response_model=BrowserSessionMetadata,
+         tags=["EA"], summary="Статус собственной сохранённой сессии браузера",
+         description="Показывает наличие сохранённой сессии для ID почты. Значения cookies и токены не возвращаются.",
+         responses={404: {"description": "Почта не найдена"}, 409: {"description": "Файл сессии повреждён"}})
+def ea_browser_session(mailbox_id: int, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    if storage.get_account(mailbox_id) is None:
+        raise HTTPException(404, "Почта не найдена")
+    try:
+        return browser_sessions.metadata(mailbox_id)
+    except browser_sessions.SessionStateError:
+        raise HTTPException(409, "Файл сессии повреждён или недоступен. Его содержимое не изменено.") from None
 
 
 @app.get("/api/ea-registrations/{job_id}", response_model=EARegistrationJob,

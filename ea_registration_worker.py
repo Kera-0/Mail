@@ -15,6 +15,7 @@ from playwright.sync_api import sync_playwright, Error as BrowserError
 
 import registration_store as jobs
 import storage
+import browser_sessions
 from ea_mail import latest_ea_letter, extract_ea_code
 from steam_mail import timestamp
 from registration_proxy import browser_transport_options, configured_proxy_country, detect_exit_location
@@ -168,8 +169,10 @@ def run(job_id: str, timeout_seconds: int):
             channel = os.environ.get("EA_BROWSER_CHANNEL", "msedge" if os.name == "nt" else "")
             options = resources.enter_context(browser_transport_options(channel))
             browser = p.chromium.launch(**options)
+            context = None
+            page = None
             try:
-                context = browser.new_context(locale="en-US")
+                context = browser_sessions.create_context(browser, job["mailbox_id"])
                 jobs.update_job(job_id, "running", "Проверяется страна выходного IP перед заполнением анкеты.")
                 try:
                     location = detect_exit_location(context)
@@ -199,6 +202,7 @@ def run(job_id: str, timeout_seconds: int):
                         return
                     if time.monotonic() >= next_diagnostics:
                         diagnostics(page, job_id)
+                        browser_sessions.save_state(context, job["mailbox_id"])
                         next_diagnostics = time.monotonic() + 5
                     host = urlsplit(page.url).hostname or ""
                     if host not in {"signin.ea.com", "myaccount.ea.com", "accounts.ea.com"}:
@@ -302,7 +306,8 @@ def run(job_id: str, timeout_seconds: int):
                     page.wait_for_timeout(1500)
                 jobs.update_job(job_id, "failed", "Время ожидания регистрации истекло. Успех не подтверждён.")
             except BrowserError as exc:
-                diagnostics(page, job_id)
+                if page is not None:
+                    diagnostics(page, job_id)
                 proxy_error = re.search(r"ERR_(?:PROXY_[A-Z_]+|TUNNEL_[A-Z_]+|INVALID_AUTH_CREDENTIALS)", str(exc))
                 if proxy_error:
                     jobs.update_job(job_id, "failed", f"Не удалось подключиться через EA-прокси ({proxy_error.group(0)}). Проверьте активность доступа, логин и пароль у провайдера.")
@@ -312,7 +317,11 @@ def run(job_id: str, timeout_seconds: int):
                     api_name = "browser"
                 jobs.update_job(job_id, "failed", f"Ошибка действия браузера ({api_name}). Шаг сохранён для диагностики; создание аккаунта не подтверждено.")
             finally:
-                browser.close()
+                try:
+                    if context is not None:
+                        browser_sessions.save_state(context, job["mailbox_id"])
+                finally:
+                    browser.close()
 
 
 if __name__ == "__main__":
@@ -325,6 +334,8 @@ if __name__ == "__main__":
         jobs.update_job(job_id, "failed", "Не удалось получить письма NotLetters. Проверьте токен и доступность API.")
     except ValueError:
         jobs.update_job(job_id, "failed", "Некорректная настройка EA-прокси. Проверьте EA_PROXY_SERVER, EA_PROXY_USERNAME и EA_PROXY_PASSWORD в .env.")
+    except browser_sessions.SessionStateError:
+        jobs.update_job(job_id, "failed", "Не удалось восстановить или сохранить собственную сессию браузера. Проверьте локальный файл сессии и доступ к диску.")
     except Exception:
         # Avoid recording Playwright call logs, which can include passwords.
         jobs.update_job(job_id, "failed", "Ошибка помощника регистрации. Аккаунт не помечен созданным.")

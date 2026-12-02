@@ -3,5 +3,6 @@
 __pycache__/
 *.py[cod]
 data/
+browser_sessions/
 *.sqlite3
 *.sqlite3-*

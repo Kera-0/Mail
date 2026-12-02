@@ -29,21 +29,65 @@ def visible(page, selector):
     return None
 
 
+def enter_value(element, value):
+    element.fill("")
+    element.press_sequentially(value)
+    # OTP forms may navigate automatically when the final digit is entered.
+    try:
+        if element.is_visible():
+            element.press("Tab")
+    except BrowserError:
+        if element.is_visible():
+            raise
+
+
 def fill(page, selector, value):
     element = visible(page, selector)
     if element is None:
         return False
     if element.input_value() != value:
-        element.fill(value)
+        enter_value(element, value)
     return True
+
+
+NEXT_BUTTON = re.compile(r"^\s*(?:next|continue|verify|confirm|submit|create account|create your account|register|sign up|далее|продолжить|подтвердить|создать аккаунт)\s*$", re.I)
+SERVICE_LIMIT = re.compile(r"service limitations apply|too many (?:requests|attempts)|превышен[а-я]*\s+лимит", re.I)
 
 
 def click(page, selector):
-    element = visible(page, selector)
-    if element is None or not element.is_enabled() or element.get_attribute("aria-disabled") == "true":
-        return False
-    element.click(timeout=10000)
-    return True
+    candidates = page.locator(selector).all()
+    # EA changes element IDs between steps. "Next" is also rendered as a link.
+    candidates += page.get_by_role("button", name=NEXT_BUTTON).all()
+    candidates += page.get_by_role("link", name=NEXT_BUTTON).all()
+    candidates += page.locator("a,button,[role=button]").filter(has_text=NEXT_BUTTON).all()
+    for element in candidates:
+        if (not element.is_visible() or not element.is_enabled()
+                or element.get_attribute("aria-disabled") == "true"
+                or re.search(r"(?:^|\s)(?:disabled|is-disabled)(?:\s|$)", element.get_attribute("class") or "")):
+            continue
+        element.click(timeout=10000)
+        return True
+    return False
+
+
+def diagnostics(page, job_id):
+    # No field values, passwords, codes, cookies or URL query parameters are stored.
+    try:
+        inputs = page.locator("input").evaluate_all("""xs => xs.filter(x => x.getClientRects().length).map(x => ({
+            id:x.id, name:x.name, type:x.type, maxLength:x.maxLength,
+            filledLength:x.value.length, disabled:x.disabled, checked:x.checked, valid:x.validity.valid
+        }))""")
+        buttons = page.locator("button,a,[role=button],input[type=submit]").evaluate_all("""xs =>
+            xs.filter(x => x.getClientRects().length).map(x => ({
+                id:x.id, role:x.getAttribute('role'), text:(x.innerText || x.value || '').trim().slice(0,80),
+                disabled:!!x.disabled || x.getAttribute('aria-disabled') === 'true'
+            })).filter(x=>x.text).slice(0,30)""")
+        parsed = urlsplit(page.url)
+        messages = re.sub(r"https?://\S+|\S+@\S+|[0-9]{5,}", "[redacted]", page.locator("body").inner_text())
+        jobs.save_diagnostics(job_id, {"host": parsed.hostname, "path": parsed.path,
+                                      "inputs": inputs, "buttons": buttons, "messages": messages[:3000]})
+    except BrowserError:
+        pass
 
 
 def captcha_visible(page):
@@ -68,6 +112,19 @@ def fetch_letters(client, mailbox):
     return response.json().get("data", {}).get("letters", [])
 
 
+def set_checkbox(page, element, checked):
+    if element.is_checked() == checked or not element.is_enabled():
+        return False
+    element_id = element.get_attribute("id")
+    label = visible(page, f'label[for="{element_id}"]') if element_id else None
+    if label is not None:
+        # Left edge avoids the agreement hyperlinks within a long legal label.
+        label.click(position={"x": 5, "y": 5})
+    elif element.is_visible():
+        element.set_checked(checked, force=True)
+    return element.is_checked() == checked
+
+
 def accept_terms(page):
     accepted = False
     # Only known legal-consent controls, never every checkbox on the page.
@@ -75,17 +132,10 @@ def accept_terms(page):
         locator = page.locator(selector)
         if locator.count():
             element = locator.first
-            if not element.is_checked():
-                if element.is_visible():
-                    element.check()
-                elif element.get_attribute("id"):
-                    label = visible(page, 'label[for="' + element.get_attribute("id") + '"]')
-                    if label:
-                        label.click()
-                accepted = accepted or element.is_checked()
+            accepted = set_checkbox(page, element, True) or accepted
     marketing = visible(page, "#contactMe")
     if marketing is not None and marketing.is_checked():
-        marketing.uncheck()
+        set_checkbox(page, marketing, False)
     return accepted
 
 
@@ -123,6 +173,7 @@ def run(job_id: str, timeout_seconds: int):
                 deadline = time.monotonic() + timeout_seconds
                 last_action = None
                 manual_code_confirmation = False
+                next_diagnostics = 0
                 while time.monotonic() < deadline:
                     job = jobs.get_job(job_id)
                     if not job or job["state"] in jobs.TERMINAL:
@@ -130,12 +181,19 @@ def run(job_id: str, timeout_seconds: int):
                     if page.is_closed():
                         jobs.update_job(job_id, "failed", "Окно регистрации закрыто до подтверждения успеха.")
                         return
+                    if time.monotonic() >= next_diagnostics:
+                        diagnostics(page, job_id)
+                        next_diagnostics = time.monotonic() + 5
                     host = urlsplit(page.url).hostname or ""
                     if host not in {"signin.ea.com", "myaccount.ea.com", "accounts.ea.com"}:
                         jobs.update_job(job_id, "waiting_for_user", "EA открыла другую страницу. Продолжите в браузере.")
                         page.wait_for_timeout(1500)
                         continue
                     text = page.locator("body").inner_text()
+                    if SERVICE_LIMIT.search(text):
+                        diagnostics(page, job_id)
+                        jobs.update_job(job_id, "failed", "EA отклонила регистрацию: Service limitations apply. Текущая задача остановлена; причина ограничения, в том числе связь с IP, сайтом не уточняется.")
+                        return
                     if (host == "myaccount.ea.com" and mailbox["email"].lower() in text.lower()
                             and re.search(r"account information|about me", text, re.I)):
                         jobs.update_job(job_id, "completed", "EA открыла страницу аккаунта с адресом этой почты.")
@@ -159,8 +217,6 @@ def run(job_id: str, timeout_seconds: int):
                         jobs.update_job(job_id, "waiting_for_user", "EA показала ошибку формы. Проверьте её в браузере; данные автоматически не заменяются.")
                         page.wait_for_timeout(1500)
                         continue
-                    if accept_terms(page):
-                        jobs.update_job(job_id, "running", "Подтверждены условия EA.", terms_accepted_at=int(time.time()))
                     fields = code_fields(page)
                     if fields:
                         if manual_code_confirmation:
@@ -177,13 +233,16 @@ def run(job_id: str, timeout_seconds: int):
                             if code:
                                 letter_id, value = code
                                 if len(fields) == 1:
-                                    fields[0].fill(value)
+                                    enter_value(fields[0], value)
                                 else:
                                     for field, digit in zip(fields, value):
-                                        field.fill(digit)
+                                        enter_value(field, digit)
                                 used_letter_ids.add(letter_id)
                                 jobs.update_job(job_id, "running", "Подставлен свежий код из письма EA.", last_letter_id=letter_id)
-                                manual_code_confirmation = not click(page, "#emailVerifyBtn,#emailVerificationNextBtn,#verifyEmailBtn,#verifyCodeBtn,button[type=submit]")
+                                page.wait_for_timeout(400)
+                                diagnostics(page, job_id)
+                                if code_fields(page):
+                                    manual_code_confirmation = not click(page, "#btnSendCode,#emailVerifyBtn,#emailVerificationNextBtn,#verifyEmailBtn,#verifyCodeBtn,button[type=submit]")
                         page.wait_for_timeout(1000)
                         continue
                     manual_code_confirmation = False
@@ -214,14 +273,24 @@ def run(job_id: str, timeout_seconds: int):
                             jobs.update_job(job_id, "waiting_for_user", "Продолжите в браузере: текущий шаг EA не распознан. После перехода помощник продолжит автоматически.")
                         page.wait_for_timeout(1500)
                         continue
+                    if accept_terms(page):
+                        jobs.update_job(job_id, "running", "Подтверждены условия EA.", terms_accepted_at=int(time.time()))
                     if action != last_action:
                         jobs.update_job(job_id, "running", f"Заполняется шаг: {action}.")
                         if click(page, button):
                             last_action = action
+                        else:
+                            jobs.update_job(job_id, "waiting_for_user", "Кнопка продолжения не найдена или неактивна. Проверьте незаполненные поля в браузере.")
                     else:
                         jobs.update_job(job_id, "waiting_for_user", "Шаг не изменился после отправки. Проверьте сообщение EA в браузере и продолжите вручную.")
                     page.wait_for_timeout(1500)
                 jobs.update_job(job_id, "failed", "Время ожидания регистрации истекло. Успех не подтверждён.")
+            except BrowserError as exc:
+                diagnostics(page, job_id)
+                api_name = str(exc).split(":", 1)[0]
+                if not re.fullmatch(r"[A-Za-z_.]+", api_name):
+                    api_name = "browser"
+                jobs.update_job(job_id, "failed", f"Ошибка действия браузера ({api_name}). Шаг сохранён для диагностики; создание аккаунта не подтверждено.")
             finally:
                 browser.close()
 

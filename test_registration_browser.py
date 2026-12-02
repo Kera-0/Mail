@@ -1,6 +1,7 @@
 """Exercise the browser worker against local fixtures, never EA's live signup."""
 
 from pathlib import Path
+import json
 import time
 import unittest
 from types import SimpleNamespace
@@ -19,6 +20,15 @@ import test_mailboxes
                      "Local browser fixture test requires Microsoft Edge")
 class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
     def test_registration_fills_saved_data_terms_and_fresh_code(self):
+        self.exercise_flow()
+
+    def test_six_code_boxes_and_automatic_navigation(self):
+        self.exercise_flow(split_code=True)
+
+    def test_service_limit_stops_before_submitting_more_forms(self):
+        self.exercise_flow(service_limit=True)
+
+    def exercise_flow(self, split_code=False, service_limit=False):
         storage.import_accounts("owner@example.com:mail-secret")
         job = jobs.create_job(1)
         submitted = {}
@@ -38,15 +48,27 @@ class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
             elif path == "/country":
                 html = form("/email", select("country", jobs.COUNTRIES) +
                     select("dobYear", ["2000"]) + select("dobMonth", range(1,13)) +
-                    select("dobDay", range(1,32)), "countryDobNextBtn")
+                    select("dobDay", range(1,32)), "changed-country-id")
             elif path == "/email":
-                html = form("/credentials", '<input id="email" name="email">', "basicInfoNextBtn")
+                html = form("/credentials", '<input id="email" name="email" onkeyup="document.querySelector(\'button\').disabled=false">', "changed-email-id")
+                html = html.replace('type="submit"', 'type="submit" disabled')
             elif path == "/credentials":
                 html = form("/verify", '<input id="originId" name="username"><input id="password" name="password" type="password">'
-                    '<input id="readAccept" name="terms" type="checkbox" required>'
-                    '<input id="contactMe" name="marketing" type="checkbox" checked>', "createAccountBtn")
+                    '<div style="position:relative"><input id="readAccept" name="terms" type="checkbox" required style="position:absolute;opacity:0;width:16px;height:16px">'
+                    '<label for="readAccept" style="position:relative;display:block;padding:5px">I accept the User Agreement</label></div>'
+                    '<input id="contactMe" name="marketing" type="checkbox" checked>', "changed-create-id")
+                if service_limit:
+                    html += '<p>Your request cannot be completed. Service limitations apply.</p>'
             elif path == "/verify":
-                html = form("https://myaccount.ea.com/success", '<input id="emailVerifyCode" name="code">', "emailVerifyBtn")
+                if split_code:
+                    fields = ''.join(f'<input id="emailVerifyCode-{i}" name="digit{i}" maxlength="1">' for i in range(1,7))
+                    html = form("https://myaccount.ea.com/success", fields, "changed-verify-id")
+                    html += """<script>document.querySelectorAll('input').forEach(x=>x.onkeyup=()=>{
+                        if(Array.from(document.querySelectorAll('input')).every(x=>x.value.length===1)) document.querySelector('form').submit();
+                    });</script>"""
+                else:
+                    html = form("https://myaccount.ea.com/success", '<input id="emailVerifyCode" name="code" onkeyup="document.querySelector(\'button\').disabled=false">', "changed-verify-id")
+                    html = html.replace('type="submit"', 'type="submit" disabled')
             elif path == "/success":
                 html = "<h1>Account Information</h1><p>owner@example.com</p>"
             else:
@@ -67,6 +89,11 @@ class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
                  patch.object(browser, "new_context", return_value=context), \
                  patch.object(worker, "fetch_letters", side_effect=[[], [fresh]]):
                 worker.run(job["job_id"], 60)
+            if service_limit:
+                self.assertEqual(jobs.get_job(job["job_id"])["state"], "failed")
+                self.assertIn("Service limitations", jobs.get_job(job["job_id"])["detail"])
+                self.assertNotIn("/verify", submitted)
+                return
             self.assertEqual(jobs.get_job(job["job_id"])["state"], "completed")
             self.assertEqual(submitted["/credentials"]["email"], ["owner@example.com"])
             account = storage.get_account_credentials(1, "ea")
@@ -74,5 +101,13 @@ class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
             self.assertEqual(submitted["/verify"]["password"], [account["password"]])
             self.assertIn("terms", submitted["/verify"])
             self.assertNotIn("marketing", submitted["/verify"])
-            self.assertEqual(submitted["/success"]["code"], ["001234"])
+            if split_code:
+                self.assertEqual(''.join(submitted["/success"][f"digit{i}"][0] for i in range(1,7)), "001234")
+            else:
+                self.assertEqual(submitted["/success"]["code"], ["001234"])
             self.assertEqual(submitted["/email"]["dobYear"], ["2000"])
+            snapshot = jobs.get_diagnostics(job["job_id"])
+            serialized = json.dumps(snapshot)
+            self.assertNotIn(account["password"], serialized)
+            self.assertNotIn("001234", serialized)
+            self.assertNotIn("mail-secret", serialized)

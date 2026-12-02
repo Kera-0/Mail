@@ -2,6 +2,7 @@
 
 from datetime import date, timedelta
 import secrets
+import json
 import time
 import uuid
 
@@ -24,6 +25,24 @@ def schema(db):
         state TEXT NOT NULL, detail TEXT NOT NULL,
         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
         terms_accepted_at INTEGER, last_letter_id TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS ea_registration_diagnostics (
+        job_id TEXT PRIMARY KEY REFERENCES ea_registration_jobs(job_id),
+        snapshot TEXT NOT NULL, updated_at INTEGER NOT NULL)""")
+
+
+def save_diagnostics(job_id: str, snapshot: dict):
+    with storage.connection() as db:
+        schema(db)
+        db.execute("""INSERT INTO ea_registration_diagnostics VALUES (?,?,?)
+            ON CONFLICT(job_id) DO UPDATE SET snapshot=excluded.snapshot,updated_at=excluded.updated_at""",
+            (job_id, json.dumps(snapshot, ensure_ascii=False), int(time.time())))
+
+
+def get_diagnostics(job_id: str) -> dict | None:
+    with storage.connection() as db:
+        schema(db)
+        row = db.execute("SELECT snapshot FROM ea_registration_diagnostics WHERE job_id=?", (job_id,)).fetchone()
+        return json.loads(row["snapshot"]) if row else None
 
 
 def profile(mailbox_id: int) -> dict | None:

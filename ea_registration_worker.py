@@ -1,6 +1,7 @@
 """Visible EA form automation. CAPTCHA is left to the user in the browser."""
 
 from datetime import date
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import re
@@ -16,7 +17,7 @@ import registration_store as jobs
 import storage
 from ea_mail import latest_ea_letter, extract_ea_code
 from steam_mail import timestamp
-from registration_proxy import browser_options
+from registration_proxy import browser_transport_options
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -163,9 +164,10 @@ def run(job_id: str, timeout_seconds: int):
         started = int(time.time())
         used_letter_ids = set(baseline_ids)
         next_mail_check = 0
-        with sync_playwright() as p:
+        with ExitStack() as resources, sync_playwright() as p:
             channel = os.environ.get("EA_BROWSER_CHANNEL", "msedge" if os.name == "nt" else "")
-            browser = p.chromium.launch(**browser_options(channel))
+            options = resources.enter_context(browser_transport_options(channel))
+            browser = p.chromium.launch(**options)
             try:
                 context = browser.new_context(locale="en-US")
                 page = context.new_page()

@@ -1,6 +1,7 @@
-"""Optional HTTP proxy for EA browser traffic only."""
+"""Optional HTTP or authenticated SOCKS5 proxy for EA browser traffic only."""
 
 import argparse
+from contextlib import contextmanager, ExitStack
 import ipaddress
 import os
 from pathlib import Path
@@ -18,13 +19,13 @@ def browser_options(channel: str | None, *, headless: bool = False) -> dict:
         return options
     try:
         parsed = urlsplit(server)
-        valid = (parsed.scheme in {"http", "https"} and parsed.hostname and parsed.port
+        valid = (parsed.scheme in {"http", "https", "socks5", "socks5h"} and parsed.hostname and parsed.port
                  and parsed.username is None and parsed.password is None
                  and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment)
     except ValueError:
         valid = False
     if not valid:
-        raise ValueError("EA_PROXY_SERVER должен иметь формат http://host:port без логина и пароля.")
+        raise ValueError("EA_PROXY_SERVER должен иметь формат http://host:port или socks5://host:port без логина и пароля.")
     if bool(username) != bool(password):
         raise ValueError("Укажите вместе EA_PROXY_USERNAME и EA_PROXY_PASSWORD.")
     proxy = {"server": server}
@@ -34,14 +35,26 @@ def browser_options(channel: str | None, *, headless: bool = False) -> dict:
     return options
 
 
+@contextmanager
+def browser_transport_options(channel: str | None, *, headless: bool = False):
+    options = browser_options(channel, headless=headless)
+    proxy = options.get("proxy")
+    if proxy and urlsplit(proxy["server"]).scheme in {"socks5", "socks5h"}:
+        from socks_bridge import SOCKSBridge
+        with SOCKSBridge(proxy) as local_proxy:
+            yield {**options, "proxy": local_proxy}
+    else:
+        yield options
+
+
 def check_proxy(checks: int = 1) -> list[str]:
     from playwright.sync_api import sync_playwright
     channel = os.getenv("EA_BROWSER_CHANNEL", "msedge" if os.name == "nt" else "")
-    options = browser_options(channel, headless=True)
-    if "proxy" not in options:
+    if "proxy" not in browser_options(channel, headless=True):
         raise ValueError("Прокси не настроен: проверка напрямую не выполняется.")
     addresses = []
-    with sync_playwright() as p:
+    with ExitStack() as resources, sync_playwright() as p:
+        options = resources.enter_context(browser_transport_options(channel, headless=True))
         browser = p.chromium.launch(**options)
         try:
             for number in range(checks):

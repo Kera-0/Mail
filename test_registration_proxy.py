@@ -33,7 +33,7 @@ class ProxyConfigurationTests(unittest.TestCase):
                 browser_options("msedge")
 
     def test_invalid_urls_do_not_leak_secrets_in_error(self):
-        for server in ("http://user:secret@proxy.example:8080", "socks5://proxy.example:8080",
+        for server in ("http://user:secret@proxy.example:8080", "ftp://proxy.example:8080",
                        "http://proxy.example:8080/path", "http://proxy.example:bad"):
             with self.subTest(server=server), patch.dict(os.environ, {"EA_PROXY_SERVER": server}):
                 with self.assertRaises(ValueError) as error:

@@ -23,6 +23,7 @@ bearer = HTTPBearer(auto_error=False, description="Токен из настро�
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     storage.ensure_account_credentials()
+    storage.ensure_account_credentials("ea")
     yield
 
 
@@ -57,6 +58,13 @@ class AccountCredentials(BaseModel):
     email: str
     username: str = Field(description="Сохранённый случайный логин аккаунта")
     password: str = Field(description="Сохранённый пароль аккаунта, не пароль почты")
+
+
+class EAAccountCredentials(AccountCredentials):
+    username: str = Field(min_length=4, max_length=16, pattern=r"^[a-zA-Z0-9]+$",
+                          description="Идентификатор EA: 14 латинских букв и цифр")
+    password: str = Field(min_length=8, max_length=64,
+                          description="Сохранённый пароль EA: 24 символа, строчные и заглавные латинские буквы и цифры")
 
 
 class SteamCodeResponse(BaseModel):
@@ -127,14 +135,30 @@ def mailboxes():
 @app.get(
     "/api/mailboxes/{mailbox_id}/account",
     response_model=AccountCredentials,
-    summary="Получить сохранённые логин и пароль аккаунта по ID почты",
+    summary="Steam: получить сохранённые логин и пароль по ID почты",
     description="Логин и пароль генерируются один раз и сохраняются в локальной SQLite. Повторный запрос, импорт или перезапуск не меняют данные. Аккаунт на внешнем сервисе этот метод не регистрирует.",
-    tags=["Данные аккаунтов"],
+    tags=["Steam"],
     responses={404: {"description": "Почта не найдена"}},
 )
 def account_credentials(mailbox_id: int, response: Response):
     response.headers["Cache-Control"] = "no-store"
     result = storage.get_account_credentials(mailbox_id)
+    if result is None:
+        raise HTTPException(404, "Почта не найдена")
+    return result
+
+
+@app.get(
+    "/api/mailboxes/{mailbox_id}/ea-account",
+    response_model=EAAccountCredentials,
+    summary="EA: получить сохранённые идентификатор и пароль по ID почты",
+    description="Отдельные данные EA: идентификатор 14 символов (4–16), пароль 24 символа (8–64), включает строчную букву, заглавную букву и цифру. Генерируются один раз и сохраняются в SQLite. Повторные запросы и перезапуски не меняют данные. Доступность идентификатора на EA не проверяется.",
+    tags=["EA"],
+    responses={404: {"description": "Почта не найдена"}},
+)
+def ea_account_credentials(mailbox_id: int, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    result = storage.get_account_credentials(mailbox_id, "ea")
     if result is None:
         raise HTTPException(404, "Почта не найдена")
     return result

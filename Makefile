@@ -8,11 +8,9 @@ install:
 	$(PYTHON) -m pip install -r requirements.txt
 
 run:
-	@echo.
 	@echo Letterbox запускается...
 	@echo Интерфейс: http://$(HOST):$(PORT)
 	@echo Swagger:   http://$(HOST):$(PORT)/docs
-	@echo.
 	$(PYTHON) -m uvicorn main:app --host $(HOST) --port $(PORT)
 
 dev:

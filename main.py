@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field, SecretStr
 import storage
 from steam_mail import latest_steam_letter, extract_steam_details, timestamp
 from ea_mail import latest_ea_letter, extract_ea_code
+import registration_store
+import ea_registration
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -65,6 +67,24 @@ class EAAccountCredentials(AccountCredentials):
                           description="Идентификатор EA: 14 латинских букв и цифр")
     password: str = Field(min_length=8, max_length=64,
                           description="Сохранённый пароль EA: 24 символа, строчные и заглавные латинские буквы и цифры")
+    birth_date: str = Field(description="Сохранённая случайная дата 2000 года")
+    country: str = Field(description="Сохранённая случайная страна")
+
+
+class EARegistrationRequest(BaseModel):
+    timeout_seconds: int = Field(default=900, ge=60, le=1800)
+
+
+class EARegistrationJob(BaseModel):
+    job_id: str
+    mailbox_id: int
+    state: Literal["starting", "running", "waiting_for_user", "waiting_for_email",
+                   "completed", "failed", "cancelled"]
+    detail: str
+    created_at: int
+    updated_at: int
+    terms_accepted_at: int | None = None
+    last_letter_id: str | None = None
 
 
 class SteamCodeResponse(BaseModel):
@@ -161,7 +181,58 @@ def ea_account_credentials(mailbox_id: int, response: Response):
     result = storage.get_account_credentials(mailbox_id, "ea")
     if result is None:
         raise HTTPException(404, "Почта не найдена")
+    result.update(registration_store.profile(mailbox_id))
     return result
+
+
+@app.post(
+    "/api/mailboxes/{mailbox_id}/ea-register", status_code=202,
+    response_model=EARegistrationJob, tags=["Регистрация EA"],
+    summary="Запустить регистрацию EA по ID почты в локальном браузере",
+    description="Открывает видимый браузер, заполняет сохранённые данные EA, случайную дату 2000 года и страну, отмечает условия и подставляет новый код из письма. CAPTCHA проходит пользователь. Выполняется одна регистрация за раз. 202 означает запуск задачи, а не успешное создание аккаунта.",
+    responses={401: {"description": "Нет API-токена"}, 404: {"description": "Почта не найдена"},
+               409: {"description": "Уже запущена задача или регистрация завершена"},
+               503: {"description": "Не удалось запустить браузерный помощник"}},
+)
+def start_ea_registration(mailbox_id: int, response: Response,
+                          request: EARegistrationRequest | None = None,
+                          api_token: str = Depends(token)):
+    response.headers["Cache-Control"] = "no-store"
+    if storage.get_account_credentials(mailbox_id, "ea") is None:
+        raise HTTPException(404, "Почта не найдена")
+    registration_store.profile(mailbox_id)
+    try:
+        job = registration_store.create_job(mailbox_id)
+    except registration_store.RegistrationConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    try:
+        ea_registration.launch_worker(job["job_id"], api_token,
+                                      request.timeout_seconds if request else 900)
+    except (ImportError, OSError):
+        registration_store.update_job(job["job_id"], "failed", "Не удалось запустить помощник. Выполните make install.")
+        raise HTTPException(503, "Не удалось запустить помощник. Выполните make install.")
+    return registration_store.get_job(job["job_id"])
+
+
+@app.get("/api/ea-registrations/{job_id}", response_model=EARegistrationJob,
+         tags=["Регистрация EA"], summary="Получить статус регистрации",
+         responses={404: {"description": "Задача не найдена"}})
+def get_ea_registration(job_id: str, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    job = registration_store.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "Задача не найдена")
+    return job
+
+
+@app.delete("/api/ea-registrations/{job_id}", response_model=EARegistrationJob,
+            tags=["Регистрация EA"], summary="Остановить регистрацию и закрыть её браузер",
+            responses={404: {"description": "Задача не найдена"}})
+def cancel_ea_registration(job_id: str):
+    job = registration_store.cancel_job(job_id)
+    if job is None:
+        raise HTTPException(404, "Задача не найдена")
+    return job
 
 
 @app.post("/api/mailboxes/import", summary="Импортировать список email:password", tags=["Сохранённые почты"])

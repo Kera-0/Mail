@@ -31,7 +31,7 @@ def main() -> int:
     fingerprint = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
     installed = STAMP.read_text().strip() if STAMP.exists() else ""
     dependencies_ok = subprocess.run(
-        [str(PYTHON), "-c", "import fastapi, uvicorn, httpx, dotenv"],
+        [str(PYTHON), "-c", "import fastapi, uvicorn, httpx, dotenv, playwright"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         cwd=ROOT,

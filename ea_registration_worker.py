@@ -17,7 +17,7 @@ import registration_store as jobs
 import storage
 from ea_mail import latest_ea_letter, extract_ea_code
 from steam_mail import timestamp
-from registration_proxy import browser_transport_options
+from registration_proxy import browser_transport_options, configured_proxy_country, detect_exit_location
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -170,6 +170,19 @@ def run(job_id: str, timeout_seconds: int):
             browser = p.chromium.launch(**options)
             try:
                 context = browser.new_context(locale="en-US")
+                jobs.update_job(job_id, "running", "Проверяется страна выходного IP перед заполнением анкеты.")
+                try:
+                    location = detect_exit_location(context)
+                except (ValueError, BrowserError):
+                    jobs.update_job(job_id, "failed", "Не удалось определить страну выходного IP. Анкета EA не отправлялась.")
+                    return
+                expected_country = configured_proxy_country()
+                jobs.save_network(job_id, expected_country, location)
+                if expected_country and location["country"] != expected_country:
+                    jobs.update_job(job_id, "failed", f"Страна выхода {location['country']} не совпадает с настройкой прокси {expected_country}. Анкета EA не отправлялась.")
+                    return
+                profile = jobs.profile(job["mailbox_id"], country=location["country"])
+                jobs.update_job(job_id, "running", f"Страна анкеты определена по выходному IP: {location['country']}.")
                 page = context.new_page()
                 page.set_default_timeout(3000)
                 page.goto(ENTRY_URL, wait_until="domcontentloaded", timeout=45000)

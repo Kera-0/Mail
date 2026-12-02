@@ -68,7 +68,7 @@ class EAAccountCredentials(AccountCredentials):
     password: str = Field(min_length=8, max_length=64,
                           description="Сохранённый пароль EA: 24 символа, строчные и заглавные латинские буквы и цифры")
     birth_date: str = Field(description="Сохранённая случайная дата 2000 года")
-    country: str = Field(description="Сохранённая случайная страна")
+    country: str = Field(description="Страна анкеты: перед регистрацией обновляется по геолокации выходного IP")
 
 
 class EARegistrationRequest(BaseModel):
@@ -85,6 +85,10 @@ class EARegistrationJob(BaseModel):
     updated_at: int
     terms_accepted_at: int | None = None
     last_letter_id: str | None = None
+    expected_proxy_country: str | None = None
+    observed_exit_ip: str | None = None
+    observed_exit_country: str | None = None
+    network_checked_at: int | None = None
 
 
 class SteamCodeResponse(BaseModel):
@@ -189,7 +193,7 @@ def ea_account_credentials(mailbox_id: int, response: Response):
     "/api/mailboxes/{mailbox_id}/ea-register", status_code=202,
     response_model=EARegistrationJob, tags=["Регистрация EA"],
     summary="Запустить регистрацию EA по ID почты в локальном браузере",
-    description="Открывает видимый браузер, заполняет сохранённые данные EA, случайную дату 2000 года и страну, отмечает условия и подставляет новый код из письма. CAPTCHA проходит пользователь. Выполняется одна регистрация за раз. 202 означает запуск задачи, а не успешное создание аккаунта.",
+    description="Открывает видимый браузер, проверяет страну выходного IP и использует её в анкете EA. При несовпадении со страной настройки прокси задача останавливается до отправки формы. Заполняет сохранённые данные EA, дату 2000 года, условия и свежий код. CAPTCHA проходит пользователь. 202 означает запуск задачи, а не успешное создание аккаунта.",
     responses={401: {"description": "Нет API-токена"}, 404: {"description": "Почта не найдена"},
                409: {"description": "Уже запущена задача или регистрация завершена"},
                503: {"description": "Не удалось запустить браузерный помощник"}},

@@ -5,11 +5,13 @@ import secrets
 import json
 import time
 import uuid
+import re
 
 import storage
+from registration_proxy import configured_proxy_country
 
 TERMINAL = ("completed", "failed", "cancelled")
-COUNTRIES = ("NL", "DE", "FR", "GB", "US", "CA", "AU")
+COUNTRIES = ("BG", "NL", "DE", "FR", "GB", "US", "CA", "AU")
 
 
 class RegistrationConflict(Exception):
@@ -28,6 +30,26 @@ def schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS ea_registration_diagnostics (
         job_id TEXT PRIMARY KEY REFERENCES ea_registration_jobs(job_id),
         snapshot TEXT NOT NULL, updated_at INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS ea_registration_network (
+        job_id TEXT PRIMARY KEY REFERENCES ea_registration_jobs(job_id),
+        expected_proxy_country TEXT, observed_exit_ip TEXT NOT NULL,
+        observed_exit_country TEXT NOT NULL, network_checked_at INTEGER NOT NULL)""")
+
+
+def save_network(job_id: str, expected_country: str | None, location: dict):
+    with storage.connection() as db:
+        schema(db)
+        db.execute("""INSERT INTO ea_registration_network VALUES (?,?,?,?,?)
+            ON CONFLICT(job_id) DO UPDATE SET expected_proxy_country=excluded.expected_proxy_country,
+            observed_exit_ip=excluded.observed_exit_ip,observed_exit_country=excluded.observed_exit_country,
+            network_checked_at=excluded.network_checked_at""",
+            (job_id, expected_country, location["ip"], location["country"], int(time.time())))
+
+
+def network_for_job(db, job_id):
+    row = db.execute("""SELECT expected_proxy_country,observed_exit_ip,observed_exit_country,
+        network_checked_at FROM ea_registration_network WHERE job_id=?""", (job_id,)).fetchone()
+    return dict(row) if row else {}
 
 
 def save_diagnostics(job_id: str, snapshot: dict):
@@ -45,18 +67,25 @@ def get_diagnostics(job_id: str) -> dict | None:
         return json.loads(row["snapshot"]) if row else None
 
 
-def profile(mailbox_id: int) -> dict | None:
+def profile(mailbox_id: int, *, country: str | None = None) -> dict | None:
+    if country is not None and not re.fullmatch(r"[A-Z]{2}", country):
+        raise ValueError("Ожидается двухбуквенный код страны.")
     with storage.connection() as db:
         schema(db)
         if not db.execute("SELECT 1 FROM mailboxes WHERE id=?", (mailbox_id,)).fetchone():
             return None
         row = db.execute("SELECT birth_date, country FROM ea_registration_profiles WHERE mailbox_id=?", (mailbox_id,)).fetchone()
         if row:
+            if country is not None and row["country"] != country:
+                if db.execute("SELECT 1 FROM ea_registration_jobs WHERE mailbox_id=? AND state='completed'", (mailbox_id,)).fetchone():
+                    raise ValueError("Страна уже созданного аккаунта не изменяется.")
+                db.execute("UPDATE ea_registration_profiles SET country=? WHERE mailbox_id=?", (country, mailbox_id))
+                return {"birth_date": row["birth_date"], "country": country}
             return dict(row)
         birthday = date(2000, 1, 1) + timedelta(days=secrets.randbelow(366))
         db.execute("""INSERT INTO ea_registration_profiles VALUES (?, ?, ?)
             ON CONFLICT(mailbox_id) DO NOTHING""",
-            (mailbox_id, birthday.isoformat(), secrets.choice(COUNTRIES)))
+            (mailbox_id, birthday.isoformat(), country or configured_proxy_country() or ""))
         return dict(db.execute("SELECT birth_date, country FROM ea_registration_profiles WHERE mailbox_id=?", (mailbox_id,)).fetchone())
 
 
@@ -84,7 +113,7 @@ def get_job(job_id: str) -> dict | None:
     with storage.connection() as db:
         schema(db)
         row = db.execute("SELECT * FROM ea_registration_jobs WHERE job_id=?", (job_id,)).fetchone()
-        return dict(row) if row else None
+        return {**dict(row), **network_for_job(db, job_id)} if row else None
 
 
 def latest_job(mailbox_id: int) -> dict | None:
@@ -92,7 +121,7 @@ def latest_job(mailbox_id: int) -> dict | None:
         schema(db)
         row = db.execute("""SELECT * FROM ea_registration_jobs
             WHERE mailbox_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1""", (mailbox_id,)).fetchone()
-        return dict(row) if row else None
+        return {**dict(row), **network_for_job(db, row["job_id"])} if row else None
 
 
 def update_job(job_id: str, state: str, detail: str, *, terms_accepted_at=None, last_letter_id=None):

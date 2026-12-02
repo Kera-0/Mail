@@ -4,8 +4,33 @@ import argparse
 from contextlib import contextmanager, ExitStack
 import ipaddress
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
+
+
+def configured_proxy_country() -> str | None:
+    if not os.getenv("EA_PROXY_SERVER", "").strip():
+        return None
+    match = re.search(r"(?:^|-)country-([a-z]{2})(?:-|$)",
+                      os.getenv("EA_PROXY_USERNAME", ""), re.I)
+    return match.group(1).upper() if match else None
+
+
+def detect_exit_location(context) -> dict:
+    page = context.new_page()
+    try:
+        response = page.goto("https://ipinfo.io/json", wait_until="domcontentloaded", timeout=30000)
+        if response is None or response.status != 200:
+            raise ValueError("Не удалось определить страну выходного IP.")
+        data = response.json()
+        address = str(ipaddress.ip_address(data.get("ip")))
+        country = str(data.get("country", "")).upper()
+        if not re.fullmatch(r"[A-Z]{2}", country):
+            raise ValueError("Сервис геолокации не вернул код страны.")
+        return {"ip": address, "country": country}
+    finally:
+        page.close()
 
 
 def browser_options(channel: str | None, *, headless: bool = False) -> dict:

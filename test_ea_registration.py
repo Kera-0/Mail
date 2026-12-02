@@ -6,6 +6,7 @@ import registration_store as jobs
 import storage
 import test_mailboxes
 from ea_registration_worker import fresh_ea_code
+from registration_proxy import configured_proxy_country
 
 
 class RegistrationTests(test_mailboxes.MailboxTestCase):
@@ -14,7 +15,7 @@ class RegistrationTests(test_mailboxes.MailboxTestCase):
         before = storage.get_account_credentials(1, "ea")
         profile = jobs.profile(1)
         self.assertEqual(date.fromisoformat(profile["birth_date"]).year, 2000)
-        self.assertIn(profile["country"], jobs.COUNTRIES)
+        self.assertEqual(profile["country"], configured_proxy_country() or "")
         self.assertEqual(jobs.profile(1), profile)
         self.assertEqual(storage.get_account_credentials(1, "ea"), before)
 
@@ -59,6 +60,25 @@ class RegistrationTests(test_mailboxes.MailboxTestCase):
         jobs.update_job(job["job_id"], "completed", "EA confirmed")
         with self.assertRaises(jobs.RegistrationConflict):
             jobs.create_job(1)
+        original = jobs.profile(1)
+        other_country = "DE" if original["country"] != "DE" else "BG"
+        with self.assertRaises(ValueError):
+            jobs.profile(1, country=other_country)
+        self.assertEqual(jobs.profile(1), original)
+
+    def test_network_check_visible_in_status_and_country_update_preserves_identity(self):
+        storage.import_accounts("owner@example.com:mail-secret")
+        before = jobs.profile(1)
+        credentials = storage.get_account_credentials(1, "ea")
+        job = jobs.create_job(1)
+        jobs.save_network(job["job_id"], "BG", {"ip": "198.51.100.8", "country": "BG"})
+        updated = jobs.profile(1, country="BG")
+        self.assertEqual(updated["birth_date"], before["birth_date"])
+        self.assertEqual(storage.get_account_credentials(1, "ea"), credentials)
+        result = self.client.get("/api/mailboxes/1/ea-registration").json()
+        self.assertEqual(result["observed_exit_country"], "BG")
+        self.assertEqual(result["observed_exit_ip"], "198.51.100.8")
+        self.assertEqual(result["expected_proxy_country"], "BG")
 
     def test_fresh_code_only_after_start_and_not_from_baseline(self):
         now = int(time.time())

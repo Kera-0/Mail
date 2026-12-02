@@ -1,8 +1,8 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
-from registration_proxy import browser_options
+from registration_proxy import browser_options, configured_proxy_country, detect_exit_location
 
 
 class ProxyConfigurationTests(unittest.TestCase):
@@ -15,6 +15,24 @@ class ProxyConfigurationTests(unittest.TestCase):
     def test_empty_configuration_preserves_direct_mode(self):
         self.assertEqual(browser_options("msedge"),
                          {"headless": False, "channel": "msedge"})
+        self.assertIsNone(configured_proxy_country())
+
+    def test_country_from_proxy_username(self):
+        with patch.dict(os.environ, {"EA_PROXY_SERVER": "socks5://proxy.example:8080",
+                                    "EA_PROXY_USERNAME": "test-country-bg-session-1"}):
+            self.assertEqual(configured_proxy_country(), "BG")
+
+    def test_browser_geolocation_is_validated_and_page_closed(self):
+        context = MagicMock()
+        page = context.new_page.return_value
+        response = page.goto.return_value
+        response.status = 200
+        response.json.return_value = {"ip": "198.51.100.8", "country": "BG"}
+        self.assertEqual(detect_exit_location(context), {"ip": "198.51.100.8", "country": "BG"})
+        page.close.assert_called_once()
+        response.json.return_value = {"ip": "198.51.100.8", "country": ""}
+        with self.assertRaises(ValueError):
+            detect_exit_location(context)
 
     def test_authenticated_proxy_is_passed_separately(self):
         with patch.dict(os.environ, {"EA_PROXY_SERVER": "http://proxy.example:8080",

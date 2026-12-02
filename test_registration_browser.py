@@ -28,7 +28,13 @@ class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
     def test_service_limit_stops_before_submitting_more_forms(self):
         self.exercise_flow(service_limit=True)
 
-    def exercise_flow(self, split_code=False, service_limit=False):
+    def test_country_mismatch_stops_before_ea_form(self):
+        self.exercise_flow(country_mismatch=True)
+
+    def test_missing_geolocation_stops_before_ea_form(self):
+        self.exercise_flow(location_failure=True)
+
+    def exercise_flow(self, split_code=False, service_limit=False, country_mismatch=False, location_failure=False):
         storage.import_accounts("owner@example.com:mail-secret")
         job = jobs.create_job(1)
         submitted = {}
@@ -41,6 +47,10 @@ class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
                 f'<option value="{x}">{x}</option>' for x in values) + '</select>'
 
         def route(request):
+            if urlsplit(request.request.url).hostname == "ipinfo.io":
+                request.fulfill(status=503 if location_failure else 200, content_type="application/json",
+                    body=json.dumps({"ip": "198.51.100.8", "country": "BG"}))
+                return
             path = urlsplit(request.request.url).path
             submitted[path] = parse_qs(request.request.post_data or "")
             if path == "/cp-ui/aboutme/index":
@@ -89,14 +99,21 @@ class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
                 chromium=SimpleNamespace(launch=launch))
             fresh = {"id": "fresh", "sender": "EA@e.ea.com", "date": int(time.time()),
                      "letter": {"text": "Je verificatiecode: 001234"}}
+            proxy_username = "proxy-user-country-de" if country_mismatch else "proxy-user-country-bg"
             with patch.object(worker, "sync_playwright", return_value=manager), \
                  patch.object(browser, "new_context", return_value=context), \
                  patch.object(worker, "fetch_letters", side_effect=[[], [fresh]]), \
                  patch.dict("os.environ", {"EA_PROXY_SERVER": "http://proxy.example:8080",
-                                          "EA_PROXY_USERNAME": "proxy-user", "EA_PROXY_PASSWORD": "proxy-secret"}):
+                                          "EA_PROXY_USERNAME": proxy_username, "EA_PROXY_PASSWORD": "proxy-secret"}):
                 worker.run(job["job_id"], 60)
             self.assertEqual(launch_options["proxy"],
-                {"server": "http://proxy.example:8080", "username": "proxy-user", "password": "proxy-secret"})
+                {"server": "http://proxy.example:8080", "username": proxy_username, "password": "proxy-secret"})
+            if country_mismatch or location_failure:
+                self.assertEqual(jobs.get_job(job["job_id"])["state"], "failed")
+                self.assertNotIn("/cp-ui/aboutme/index", submitted)
+                self.assertNotIn("/email", submitted)
+                return
+            self.assertEqual(jobs.get_job(job["job_id"])["observed_exit_country"], "BG")
             if service_limit:
                 self.assertEqual(jobs.get_job(job["job_id"])["state"], "failed")
                 self.assertIn("Service limitations", jobs.get_job(job["job_id"])["detail"])
@@ -114,6 +131,8 @@ class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
             else:
                 self.assertEqual(submitted["/success"]["code"], ["001234"])
             self.assertEqual(submitted["/email"]["dobYear"], ["2000"])
+            self.assertEqual(submitted["/email"]["country"], ["BG"])
+            self.assertEqual(jobs.profile(1)["country"], "BG")
             snapshot = jobs.get_diagnostics(job["job_id"])
             serialized = json.dumps(snapshot)
             self.assertNotIn(account["password"], serialized)

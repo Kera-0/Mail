@@ -63,9 +63,15 @@ def timestamp(letter: dict) -> int:
 def extract_code(text: str) -> str | None:
     # Do not mistake URL parameters or email addresses for short codes.
     text = re.sub(r"https?://\S+|\S+@\S+", " ", text)
+    # Mail templates contain hundreds of formatting spaces before the actual code.
+    # Normalize first so the search window measures meaningful text, not indentation.
+    text = re.sub(r"\s+", " ", text.replace("\u200b", "").replace("\ufeff", ""))
     for label in CODE_LABEL.finditer(text):
         following = text[label.end():label.end() + 160]
         for candidate in CODE.finditer(following):
+            if re.search(r"©|\bPO\s+Box\b|\bBellevue\b|\bValve\s+Corporation\b",
+                         following[:candidate.start()], re.I):
+                break
             value = candidate.group(1)
             if value not in NOT_CODES:
                 return value

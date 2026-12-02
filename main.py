@@ -308,7 +308,8 @@ async def index() -> FileResponse:
     responses={401: {"description": "Не задан токен NotLetters"},
                404: {"description": "Почта или письмо Steam не найдены"}},
 )
-async def steam_code(mailbox_id: int, api_token: str = Depends(token)):
+async def steam_code(mailbox_id: int, response: Response, api_token: str = Depends(token)):
+    response.headers["Cache-Control"] = "no-store"
     account = storage.get_account(mailbox_id)
     if account is None:
         raise HTTPException(404, "Почта не найдена")

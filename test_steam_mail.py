@@ -6,6 +6,47 @@ import storage
 
 
 class SteamMailTests(test_mailboxes.MailboxTestCase):
+    def test_new_computer_letter_with_formatting_whitespace(self):
+        body = ("Похоже, вы пытаетесь войти в аккаунт с нового устройства. "
+                "Для входа вам понадобится код Steam Guard:"
+                + " " * 250 + "Запрос сделан из следующей страны: Швейцария"
+                + "\n\t " * 200 + "D7Q2R"
+                + " Если это были не вы, сбросьте пароль. © Valve Corporation PO Box 1688 Bellevue, WA 98009")
+        for field in ("text", "html"):
+            with self.subTest(field=field):
+                content = body if field == "text" else "<div>" + body + "</div>"
+                response, _ = self.request_code([{
+                    "id": "new-device", "sender": "noreply@steampowered.com", "date": 30,
+                    "subject": "Ваш аккаунт Steam: доступ с нового компьютера",
+                    "letter": {field: content},
+                }])
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["type"], "code")
+                self.assertEqual(response.json()["code"], "D7Q2R")
+                self.assertEqual(response.headers["cache-control"], "no-store")
+
+    def test_unicode_spacing_in_code(self):
+        result = extract_steam_details({"letter": {
+            "text": "Ваш код подтверждения:" + "\u00a0" * 300 + "D7\u200bQ2R"
+        }})
+        self.assertEqual(result["code"], "D7Q2R")
+
+    def test_postal_code_not_used_when_login_code_missing(self):
+        result = extract_steam_details({"letter": {
+            "text": "Для входа вам понадобится код Steam Guard: © Valve Corporation PO Box 1688 Bellevue, WA 98009"
+        }})
+        self.assertIsNone(result["code"])
+
+    def test_latest_without_code_does_not_use_old_code_after_normalization(self):
+        response, _ = self.request_code([
+            {"id": "old", "sender": "noreply@steampowered.com", "date": 10,
+             "letter": {"text": "Steam Guard code:" + " " * 1000 + "OLD12"}},
+            {"id": "new", "sender": "noreply@steampowered.com", "date": 20,
+             "letter": {"text": "Новое письмо без кода"}},
+        ])
+        self.assertEqual(response.json()["letter_id"], "new")
+        self.assertIsNone(response.json()["code"])
+
     def request_code(self, letters):
         storage.import_accounts("owner@example.com:test-password")
         mock = AsyncMock(return_value={"data": {"letters": letters}})

@@ -1,0 +1,83 @@
+"""Optional HTTP proxy for EA browser traffic only."""
+
+import argparse
+import ipaddress
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def browser_options(channel: str | None, *, headless: bool = False) -> dict:
+    options = {"headless": headless, "channel": channel or None}
+    server = os.getenv("EA_PROXY_SERVER", "").strip()
+    username = os.getenv("EA_PROXY_USERNAME", "")
+    password = os.getenv("EA_PROXY_PASSWORD", "")
+    if not server:
+        if username or password:
+            raise ValueError("Для учётных данных прокси нужен EA_PROXY_SERVER.")
+        return options
+    try:
+        parsed = urlsplit(server)
+        valid = (parsed.scheme in {"http", "https"} and parsed.hostname and parsed.port
+                 and parsed.username is None and parsed.password is None
+                 and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("EA_PROXY_SERVER должен иметь формат http://host:port без логина и пароля.")
+    if bool(username) != bool(password):
+        raise ValueError("Укажите вместе EA_PROXY_USERNAME и EA_PROXY_PASSWORD.")
+    proxy = {"server": server}
+    if username:
+        proxy.update(username=username, password=password)
+    options["proxy"] = proxy
+    return options
+
+
+def check_proxy(checks: int = 1) -> list[str]:
+    from playwright.sync_api import sync_playwright
+    channel = os.getenv("EA_BROWSER_CHANNEL", "msedge" if os.name == "nt" else "")
+    options = browser_options(channel, headless=True)
+    if "proxy" not in options:
+        raise ValueError("Прокси не настроен: проверка напрямую не выполняется.")
+    addresses = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(**options)
+        try:
+            for number in range(checks):
+                context = browser.new_context()
+                try:
+                    page = context.new_page()
+                    response = page.goto(f"https://api.ipify.org/?format=json&probe={number}",
+                                         wait_until="domcontentloaded", timeout=30000)
+                    if response is None or response.status != 200:
+                        raise ValueError("Проверочный сервис не вернул HTTP 200.")
+                    value = response.json().get("ip")
+                    addresses.append(str(ipaddress.ip_address(value)))
+                finally:
+                    context.close()
+        finally:
+            browser.close()
+    return addresses
+
+
+if __name__ == "__main__":
+    from dotenv import load_dotenv
+    from playwright.sync_api import Error as BrowserError
+    load_dotenv(Path(__file__).parent / ".env")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checks", type=int, choices=range(1, 4), default=1)
+    args = parser.parse_args()
+    try:
+        for number, ip in enumerate(check_proxy(args.checks), 1):
+            print(f"Proxy check {number}: OK, IP {ip}")
+    except ValueError as exc:
+        print(str(exc))
+        raise SystemExit(1)
+    except BrowserError as exc:
+        markers = ("ERR_PROXY_CONNECTION_FAILED", "ERR_PROXY_AUTH_REQUESTED",
+                   "ERR_INVALID_AUTH_CREDENTIALS", "ERR_TUNNEL_CONNECTION_FAILED",
+                   "ERR_TIMED_OUT", "ERR_CONNECTION_CLOSED")
+        kind = next((marker for marker in markers if marker in str(exc)), "browser/proxy error")
+        print(f"Proxy check failed: {kind}. No direct connection was attempted.")
+        raise SystemExit(1)

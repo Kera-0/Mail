@@ -16,6 +16,7 @@ import registration_store as jobs
 import storage
 from ea_mail import latest_ea_letter, extract_ea_code
 from steam_mail import timestamp
+from registration_proxy import browser_options
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -164,7 +165,7 @@ def run(job_id: str, timeout_seconds: int):
         next_mail_check = 0
         with sync_playwright() as p:
             channel = os.environ.get("EA_BROWSER_CHANNEL", "msedge" if os.name == "nt" else "")
-            browser = p.chromium.launch(headless=False, channel=channel or None)
+            browser = p.chromium.launch(**browser_options(channel))
             try:
                 context = browser.new_context(locale="en-US")
                 page = context.new_page()
@@ -287,6 +288,10 @@ def run(job_id: str, timeout_seconds: int):
                 jobs.update_job(job_id, "failed", "Время ожидания регистрации истекло. Успех не подтверждён.")
             except BrowserError as exc:
                 diagnostics(page, job_id)
+                proxy_error = re.search(r"ERR_(?:PROXY_[A-Z_]+|TUNNEL_[A-Z_]+|INVALID_AUTH_CREDENTIALS)", str(exc))
+                if proxy_error:
+                    jobs.update_job(job_id, "failed", f"Не удалось подключиться через EA-прокси ({proxy_error.group(0)}). Проверьте активность доступа, логин и пароль у провайдера.")
+                    return
                 api_name = str(exc).split(":", 1)[0]
                 if not re.fullmatch(r"[A-Za-z_.]+", api_name):
                     api_name = "browser"
@@ -303,6 +308,8 @@ if __name__ == "__main__":
         jobs.update_job(job_id, "failed", "Браузер недоступен или закрыт. Нужен Microsoft Edge; для Chromium выполните python -m playwright install chromium и задайте EA_BROWSER_CHANNEL пустым.")
     except httpx.HTTPError:
         jobs.update_job(job_id, "failed", "Не удалось получить письма NotLetters. Проверьте токен и доступность API.")
+    except ValueError:
+        jobs.update_job(job_id, "failed", "Некорректная настройка EA-прокси. Проверьте EA_PROXY_SERVER, EA_PROXY_USERNAME и EA_PROXY_PASSWORD в .env.")
     except Exception:
         # Avoid recording Playwright call logs, which can include passwords.
         jobs.update_job(job_id, "failed", "Ошибка помощника регистрации. Аккаунт не помечен созданным.")

@@ -81,14 +81,22 @@ class BrowserRegistrationTests(test_mailboxes.MailboxTestCase):
             context = browser.new_context()
             context.route("**/*", route)
             manager = MagicMock()
+            launch_options = {}
+            def launch(**kwargs):
+                launch_options.update(kwargs)
+                return browser
             manager.__enter__.return_value = SimpleNamespace(
-                chromium=SimpleNamespace(launch=lambda **kwargs: browser))
+                chromium=SimpleNamespace(launch=launch))
             fresh = {"id": "fresh", "sender": "EA@e.ea.com", "date": int(time.time()),
                      "letter": {"text": "Je verificatiecode: 001234"}}
             with patch.object(worker, "sync_playwright", return_value=manager), \
                  patch.object(browser, "new_context", return_value=context), \
-                 patch.object(worker, "fetch_letters", side_effect=[[], [fresh]]):
+                 patch.object(worker, "fetch_letters", side_effect=[[], [fresh]]), \
+                 patch.dict("os.environ", {"EA_PROXY_SERVER": "http://proxy.example:8080",
+                                          "EA_PROXY_USERNAME": "proxy-user", "EA_PROXY_PASSWORD": "proxy-secret"}):
                 worker.run(job["job_id"], 60)
+            self.assertEqual(launch_options["proxy"],
+                {"server": "http://proxy.example:8080", "username": "proxy-user", "password": "proxy-secret"})
             if service_limit:
                 self.assertEqual(jobs.get_job(job["job_id"])["state"], "failed")
                 self.assertIn("Service limitations", jobs.get_job(job["job_id"])["detail"])

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 import storage
 from steam_mail import latest_steam_letter, extract_steam_details, timestamp
+from ea_mail import latest_ea_letter, extract_ea_code
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -67,6 +68,17 @@ class SteamCodeResponse(BaseModel):
     type: Literal["code", "verification_link", "not_found"]
     code: str | None = None
     verification_url: str | None = None
+
+
+class EACodeResponse(BaseModel):
+    mailbox: Mailbox
+    letter_id: str | None = None
+    sender: str
+    subject: str
+    date: int
+    type: Literal["code", "not_found"]
+    code: str | None = Field(default=None, pattern=r"^[0-9]{6}$",
+                            description="Шесть цифр строкой: ведущие нули сохраняются")
 
 
 class LettersRequest(BaseModel):
@@ -186,6 +198,38 @@ async def steam_code(mailbox_id: int, api_token: str = Depends(token)):
 @app.get("/api/me", summary="Получить баланс")
 async def me(api_token: str = Depends(token)) -> Any:
     return await upstream("GET", "/v1/me", api_token=api_token)
+
+
+@app.get(
+    "/api/mailboxes/{mailbox_id}/ea-code",
+    response_model=EACodeResponse,
+    summary="Получить код из последнего письма EA",
+    description="Выбирает самое новое по date письмо от ea.com или его поддоменов. Извлекает шестизначный код из текста или HTML, сохраняя ведущие нули. Если последнее письмо без кода — code=null, без подстановки старых кодов.",
+    tags=["EA"],
+    responses={401: {"description": "Не задан токен NotLetters"},
+               404: {"description": "Почта или письмо EA не найдены"}},
+)
+async def ea_code(mailbox_id: int, response: Response, api_token: str = Depends(token)):
+    response.headers["Cache-Control"] = "no-store"
+    account = storage.get_account(mailbox_id)
+    if account is None:
+        raise HTTPException(404, "Почта не найдена")
+    result = await upstream("POST", "/v1/letters",
+                            {"email": account["email"], "password": account["password"]},
+                            api_token=api_token)
+    letter = latest_ea_letter(result.get("data", {}).get("letters", []))
+    if letter is None:
+        raise HTTPException(404, "В этой почте нет писем от EA")
+    code = extract_ea_code(letter)
+    return {
+        "mailbox": {"id": account["id"], "email": account["email"]},
+        "letter_id": letter.get("id"),
+        "sender": letter.get("sender") or "",
+        "subject": letter.get("subject") or "",
+        "date": timestamp(letter),
+        "type": "code" if code else "not_found",
+        "code": code,
+    }
 
 
 @app.post("/api/letters", summary="Получить письма")

@@ -1,7 +1,9 @@
 """Local mailbox store. Credentials never appear in mailbox list responses."""
 
 import os
+import secrets
 import sqlite3
+import string
 from contextlib import contextmanager, closing
 from pathlib import Path
 
@@ -13,9 +15,67 @@ def connection():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(DB_PATH)) as db:
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS mailboxes (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS account_credentials (
+                mailbox_id INTEGER PRIMARY KEY REFERENCES mailboxes(id),
+                username TEXT NOT NULL UNIQUE,
+                password TEXT NOT NULL
+            )""")
             yield db
+
+
+def random_credentials() -> tuple[str, str]:
+    syllables = ("nyx", "vex", "qor", "zyr", "xel", "kae", "vor", "ith",
+                 "ryn", "aex", "uln", "ozh", "pha", "isk", "dra", "qun")
+    username = "".join(secrets.choice(syllables) for _ in range(3)) + "_" + secrets.token_hex(4)
+    groups = (string.ascii_lowercase, string.ascii_uppercase, string.digits, "!@#$%&*+-_?")
+    password = [secrets.choice(group) for group in groups]
+    password.extend(secrets.choice("".join(groups)) for _ in range(20))
+    secrets.SystemRandom().shuffle(password)
+    return username, "".join(password)
+
+
+def _ensure_credentials(db, mailbox_id: int) -> None:
+    if db.execute("SELECT 1 FROM account_credentials WHERE mailbox_id=?", (mailbox_id,)).fetchone():
+        return
+    for _ in range(16):
+        username, password = random_credentials()
+        try:
+            db.execute(
+                "INSERT INTO account_credentials(mailbox_id, username, password) VALUES (?, ?, ?) ON CONFLICT(mailbox_id) DO NOTHING",
+                (mailbox_id, username, password),
+            )
+            return
+        except sqlite3.IntegrityError as exc:
+            if "account_credentials.username" not in str(exc):
+                raise
+    raise RuntimeError("Could not generate a unique account name")
+
+
+def _backfill_credentials(db) -> int:
+    missing = db.execute("""SELECT m.id FROM mailboxes m LEFT JOIN account_credentials c
+        ON c.mailbox_id=m.id WHERE c.mailbox_id IS NULL""").fetchall()
+    for mailbox in missing:
+        _ensure_credentials(db, mailbox["id"])
+    return len(missing)
+
+
+def ensure_account_credentials() -> int:
+    with connection() as db:
+        return _backfill_credentials(db)
+
+
+def get_account_credentials(mailbox_id: int) -> dict | None:
+    with connection() as db:
+        if not db.execute("SELECT 1 FROM mailboxes WHERE id=?", (mailbox_id,)).fetchone():
+            return None
+        _ensure_credentials(db, mailbox_id)
+        row = db.execute("""SELECT m.id AS mailbox_id, m.email, c.username, c.password
+            FROM mailboxes m JOIN account_credentials c ON c.mailbox_id=m.id
+            WHERE m.id=?""", (mailbox_id,)).fetchone()
+        return dict(row)
 
 
 def import_accounts(text: str) -> dict:
@@ -32,6 +92,7 @@ def import_accounts(text: str) -> dict:
         raise ValueError("Список почт пуст")
     with connection() as db:
         db.executemany("INSERT INTO mailboxes(email, password) VALUES (?, ?) ON CONFLICT(email) DO UPDATE SET password=excluded.password", accounts)
+        _backfill_credentials(db)
         total = db.execute("SELECT count(*) FROM mailboxes").fetchone()[0]
     return {"processed": len(accounts), "total": total}
 

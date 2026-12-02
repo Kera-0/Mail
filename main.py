@@ -1,10 +1,11 @@
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Response
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, SecretStr
@@ -17,10 +18,18 @@ load_dotenv(ROOT / ".env")
 BASE_URL = os.getenv("NOTLETTERS_BASE_URL", "https://api.notletters.com").rstrip("/")
 bearer = HTTPBearer(auto_error=False, description="Токен из настроек NotLetters. Можно вместо этого задать NOTLETTERS_TOKEN в .env.")
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    storage.ensure_account_credentials()
+    yield
+
+
 app = FastAPI(
     title="NotLetters Mailbox API",
     description="Безопасная прокси-обёртка для получения и управления почтами NotLetters.",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 
@@ -40,6 +49,13 @@ class ImportRequest(BaseModel):
 class Mailbox(BaseModel):
     id: int
     email: str
+
+
+class AccountCredentials(BaseModel):
+    mailbox_id: int
+    email: str
+    username: str = Field(description="Сохранённый случайный логин аккаунта")
+    password: str = Field(description="Сохранённый пароль аккаунта, не пароль почты")
 
 
 class SteamCodeResponse(BaseModel):
@@ -94,6 +110,22 @@ async def upstream(method: str, path: str, payload: dict | None = None, *, api_t
 @app.get("/api/mailboxes", response_model=list[Mailbox], summary="Список сохранённых почт без паролей", tags=["Сохранённые почты"])
 def mailboxes():
     return storage.list_accounts()
+
+
+@app.get(
+    "/api/mailboxes/{mailbox_id}/account",
+    response_model=AccountCredentials,
+    summary="Получить сохранённые логин и пароль аккаунта по ID почты",
+    description="Логин и пароль генерируются один раз и сохраняются в локальной SQLite. Повторный запрос, импорт или перезапуск не меняют данные. Аккаунт на внешнем сервисе этот метод не регистрирует.",
+    tags=["Данные аккаунтов"],
+    responses={404: {"description": "Почта не найдена"}},
+)
+def account_credentials(mailbox_id: int, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    result = storage.get_account_credentials(mailbox_id)
+    if result is None:
+        raise HTTPException(404, "Почта не найдена")
+    return result
 
 
 @app.post("/api/mailboxes/import", summary="Импортировать список email:password", tags=["Сохранённые почты"])
